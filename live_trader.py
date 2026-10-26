@@ -427,6 +427,12 @@ class AngelTrader:
 
     def __init__(self):
         self._lock       = threading.Lock()
+        # Loop generation: bumped each time start() launches loops. A loop that
+        # finds a newer generation exits, so a quick Stop→Start can't leave an
+        # old sleeping loop running alongside the new one (19 Oct 2026: two
+        # loops → two BUY orders on 22 Oct).
+        self._loop_gen   = 0
+        self._entry_lock = threading.Lock()   # only one _enter at a time, across loops
         self._obj        = None
         self._auth       = None
         self._feed_token = None
@@ -1854,9 +1860,10 @@ class AngelTrader:
 
     # ── Background loops ──────────────────────────────────────────
 
-    def _signal_loop(self):
-        logger.info("Signal loop started")
-        while self._running:
+    def _signal_loop(self, gen=None):
+        gen = self._loop_gen if gen is None else gen
+        logger.info(f"Signal loop started (gen {gen})")
+        while self._running and gen == self._loop_gen:
             try:
                 # Reset daily state at day change
                 if _today() != self._today:
@@ -1907,8 +1914,15 @@ class AngelTrader:
 
                             if signal:
                                 logger.info(f"Signal: {signal}")
-                                if self._enter(signal):
-                                    self._last_entry_flip_ts = self._st_ref.get("ts")
+                                # Re-check under a lock right before ordering: a superseded
+                                # loop, or a position opened by a racing loop, must not buy.
+                                with self._entry_lock:
+                                    if gen != self._loop_gen:
+                                        logger.warning(f"Signal loop gen {gen} superseded — skipping entry")
+                                    elif self.position["active"]:
+                                        logger.warning("Position already open — skipping duplicate entry")
+                                    elif self._enter(signal):
+                                        self._last_entry_flip_ts = self._st_ref.get("ts")
                             else:
                                 self._log_activity("scan", "Market scan completed — no signal")
                         except Exception as e:
@@ -1956,11 +1970,12 @@ class AngelTrader:
                 logger.error(f"Signal loop error: {e}", exc_info=True)
                 time.sleep(60)
 
-        logger.info("Signal loop stopped")
+        logger.info(f"Signal loop stopped (gen {gen}" + (", superseded)" if gen != self._loop_gen else ")"))
 
-    def _monitor_loop(self):
-        logger.info("Monitor loop started")
-        while self._running:
+    def _monitor_loop(self, gen=None):
+        gen = self._loop_gen if gen is None else gen
+        logger.info(f"Monitor loop started (gen {gen})")
+        while self._running and gen == self._loop_gen:
             try:
                 if self.position["active"]:
                     self._ensure_session()
@@ -1972,7 +1987,7 @@ class AngelTrader:
             except Exception as e:
                 logger.error(f"Monitor loop error: {e}", exc_info=True)
             time.sleep(5)
-        logger.info("Monitor loop stopped")
+        logger.info(f"Monitor loop stopped (gen {gen}" + (", superseded)" if gen != self._loop_gen else ")"))
 
     # ── Public API ────────────────────────────────────────────────
 
@@ -1998,12 +2013,18 @@ class AngelTrader:
         self.enabled          = True
         self._monitoring_only = False
 
-        if not self._running:
+        alive = all(getattr(self, a, None) is not None and getattr(self, a).is_alive()
+                    for a in ("_sig_thread", "_mon_thread"))
+        if not (self._running and alive):
+            # New generation: any older loop still sleeping from before a Stop
+            # exits on wake instead of resuming next to the new pair.
+            self._loop_gen += 1
+            gen = self._loop_gen
             self._running   = True
             self._sig_thread = threading.Thread(
-                target=self._signal_loop, daemon=True, name="SignalLoop")
+                target=self._signal_loop, args=(gen,), daemon=True, name=f"SignalLoop-{gen}")
             self._mon_thread = threading.Thread(
-                target=self._monitor_loop, daemon=True, name="MonitorLoop")
+                target=self._monitor_loop, args=(gen,), daemon=True, name=f"MonitorLoop-{gen}")
             self._sig_thread.start()
             self._mon_thread.start()
 
