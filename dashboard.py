@@ -2001,10 +2001,10 @@ function demoState(s){
   const d = JSON.parse(JSON.stringify(s));
   const now = nowHM();
   d.status='PAPER'; d.connected=true; d.paper_mode=true;
-  d.config={...(d.config||{}), max_trades:3, lots:5, spot_sl:50, squareoff_time:'15:15',
-            trail_steps:[{trigger:.15,floor:0},{trigger:.25,floor:.10}], trail_giveback:null, trail_lock_trigger:.32};
+  d.config={...(d.config||{}), max_trades:3, lots:5, spot_sl:45, squareoff_time:'15:15',
+            trail_steps:[], trail_giveback:null, trail_lock_trigger:.32};
   d.market={...(d.market||{}), market_open:true, nifty_ltp:25382.45, st_trend:1, st_prev:1, pre_move:4.2,
-            max_pre_move:15, candle_close:now, no_new_trade_time:'14:30', max_daily_loss:-8000, daily_profit_target:6000};
+            max_pre_move:15, candle_close:now, no_new_trade_time:'14:30', max_daily_loss:-8000, daily_profit_target:null};
   d.signal={...(d.signal||{}), signal:null, filter_reason:'Artha Trend up — no flip',
             next_check:new Date(Date.now()+180000).toTimeString().slice(0,5)};
   d.daily_stats={...(d.daily_stats||{}), trade_count:0, pnl:0};
@@ -2017,7 +2017,7 @@ function demoState(s){
     demoPeak = Math.max(demoPeak, ltp);
     d.position={...d.position, active:true, side:'CE', strike:25350, symbol:'NIFTY27OCT2625350CE', qty:325,
       entry_price:ep, entry_spot:25352.10, entry_time:'10:48', live_ltp:ltp, trail_high:demoPeak,
-      live_pnl:+((ltp-ep)*325).toFixed(2), stop_desc:'Spot 25302 (50pt)', target_desc:'Exit on trend flip'};
+      live_pnl:+((ltp-ep)*325).toFixed(2), stop_desc:'Spot 25307 (45pt)', target_desc:'Exit on trend flip'};
     d.market.nifty_ltp = +(25352.10 + (ltp-ep)*2.1).toFixed(2);
     d.daily_stats.trade_count = 1;
   };
@@ -2099,7 +2099,7 @@ function renderScanner(s){
     setStep('flip', 'idle', 'standby');
     setStep('move', 'idle', 'armed · ≤ '+(mkt.max_pre_move??15)+' pt');
     const k = v => (Math.abs(v)/1000).toFixed(Math.abs(v)%1000 ? 1 : 0)+'K';
-    setStep('risk', 'idle', `armed · ${trades}/${maxT||'—'} trades · limits −${k(mkt.max_daily_loss??8000)} / +${k(mkt.daily_profit_target??6000)}`);
+    setStep('risk', 'idle', `armed · ${trades}/${maxT||'—'} trades · limits −${k(mkt.max_daily_loss??8000)} / ${mkt.daily_profit_target===null ? 'no profit cap' : '+'+k(mkt.daily_profit_target??6000)}`);
   }
   else {
     setStep('data', s.connected&&mkt.nifty_ltp ? 'ok':'wait',
@@ -2263,6 +2263,7 @@ function renderCockpit(s){
   const ep = pos.entry_price, ltp = pos.live_ltp || ep;
   const cur = (ltp-ep)/ep, peak = Math.max(cur, ((pos.trail_high||ep)-ep)/ep);
   const steps = cfg.trail_steps || [{trigger:.15,floor:0},{trigger:.25,floor:.10}];
+  const noLock = steps.length === 0;   // profit floors switched off (2026-12-02)
   let floor = null; steps.forEach(st=>{ if(peak>=st.trigger) floor = st.floor; });
   if(cfg.trail_giveback!=null && peak >= (cfg.trail_lock_trigger??.32)) floor = Math.max(floor??-1, peak-cfg.trail_giveback);
 
@@ -2272,7 +2273,7 @@ function renderCockpit(s){
   const t1 = steps[0]?.trigger ?? .15, t2 = steps[1]?.trigger ?? .25;
   document.getElementById('lad-zones').innerHTML =
     `<div style="position:absolute;inset:0;border-radius:9999px;overflow:hidden">`+
-    [[lo,0,'#fee2e2'],[0,t1,'#f1effa'],[t1,t2,'#dcfce7'],[t2,hi,'#bbf7d0']].map(([a,b,c])=>
+    (noLock ? [[lo,0,'#fee2e2'],[0,hi,'#dcfce7']] : [[lo,0,'#fee2e2'],[0,t1,'#f1effa'],[t1,t2,'#dcfce7'],[t2,hi,'#bbf7d0']]).map(([a,b,c])=>
       `<div class="lad-zone" style="left:${P(a)}%;width:${P(b)-P(a)}%;background:${c}"></div>`).join('')+`</div>`;
   const now = document.getElementById('lad-now');
   now.style.left = P(cur)+'%'; now.style.borderColor = cur>=0 ? '#16a34a' : '#ef4444';
@@ -2281,12 +2282,13 @@ function renderCockpit(s){
   pk.classList.toggle('hidden', peak<=0.005); pk.style.left = P(peak)+'%';
   const fl = document.getElementById('lad-floor');
   fl.classList.toggle('hidden', floor==null); if(floor!=null) fl.style.left = P(floor)+'%';
-  document.getElementById('lad-ticks').innerHTML = [[0,'entry'],
+  document.getElementById('lad-ticks').innerHTML = (noLock ? [[0,'entry']] : [[0,'entry'],
       [t1,'+'+Math.round(t1*100)+'%<span class="hidden sm:inline"> → lock 0%</span>'],
-      [t2,'+'+Math.round(t2*100)+'%<span class="hidden sm:inline"> → lock +10%</span>']]
+      [t2,'+'+Math.round(t2*100)+'%<span class="hidden sm:inline"> → lock +10%</span>']])
     .map(([v,l])=>`<span class="sess-tick" style="left:${P(v)}%">${l}</span>`).join('');
   const st = document.getElementById('lad-status');
-  if(floor==null){ st.textContent = `Next: +${Math.round(t1*100)}% locks breakeven (${((t1-cur)*100).toFixed(1)}% away)`; st.className='text-xs font-bold text-gray-500'; }
+  if(noLock){ st.textContent = `No profit lock · rides to trend flip · peak +${(peak*100).toFixed(1)}%`; st.className='text-xs font-bold text-gray-500'; }
+  else if(floor==null){ st.textContent = `Next: +${Math.round(t1*100)}% locks breakeven (${((t1-cur)*100).toFixed(1)}% away)`; st.className='text-xs font-bold text-gray-500'; }
   else { st.textContent = `🔒 ${floor<=0.0001 ? 'Breakeven' : '+'+(floor*100).toFixed(0)+'%'} locked · peak +${(peak*100).toFixed(1)}%`; st.className='text-xs font-bold text-green-600'; }
 
   // Nifty vs spot stop-loss
@@ -2326,7 +2328,8 @@ function renderCockpit(s){
 // ── Daily limit gauge (bot card) ─────────────────────────────────
 function renderDayGauge(s){
   const mkt = s.market||{}, pnl = (s.daily_stats||{}).pnl||0;
-  const lo = mkt.max_daily_loss ?? -8000, hi = mkt.daily_profit_target ?? 6000;
+  const noCap = mkt.daily_profit_target === null;   // profit lock off: gauge scale only
+  const lo = mkt.max_daily_loss ?? -8000, hi = noCap ? Math.max(Math.abs(lo), pnl) : (mkt.daily_profit_target ?? 6000);
   const zero = Math.abs(lo)/(Math.abs(lo)+hi)*100;
   const at = Math.max(0, Math.min(100, (pnl-lo)/(hi-lo)*100));
   document.querySelector('.dgauge-zero').style.left = zero+'%';
@@ -2334,8 +2337,9 @@ function renderDayGauge(s){
   f.style.left = Math.min(zero,at)+'%'; f.style.width = Math.abs(at-zero)+'%';
   f.style.background = pnl>=0 ? '#22c55e' : '#ef4444';
   document.getElementById('dg-lo').textContent = '−'+inr(lo).replace('.00','')+' limit';
-  document.getElementById('dg-hi').textContent = '+'+inr(hi).replace('.00','')+' target';
+  document.getElementById('dg-hi').textContent = noCap ? 'no profit cap' : '+'+inr(hi).replace('.00','')+' target';
   document.getElementById('dg-note').textContent =
+    noCap ? (pnl<=lo ? '🛑 Loss limit hit' : pnl<0 ? inr(pnl-lo).replace('.00','')+' before limit' : '') :
     pnl>=hi ? '🎯 Target reached' : pnl<=lo ? '🛑 Loss limit hit' :
     pnl>0 ? inr(hi-pnl).replace('.00','')+' to target' : pnl<0 ? inr(pnl-lo).replace('.00','')+' before limit' : '';
 }

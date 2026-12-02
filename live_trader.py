@@ -987,11 +987,18 @@ class AngelTrader:
             pre_move = None
             if all_5m.index[-1].date() == all_5m.index[-2].date():
                 pre_move = float(all_5m["Close"].iloc[-1] - all_5m["Close"].iloc[-2])
+            # ATR(14) of the same 5m candles, Wilder smoothing (matches
+            # bot_rules_ablation.py) -- sizes the spot stop at entry.
+            h, l, c = all_5m["High"], all_5m["Low"], all_5m["Close"]
+            pc = c.shift(1)
+            tr = pd.concat([h - l, (h - pc).abs(), (l - pc).abs()], axis=1).max(axis=1)
+            atr_v = float(tr.ewm(alpha=1 / bt.ST6_ATR_SL_PERIOD, adjust=False).mean().iloc[-1])
             self._st_ref = {
                 "value": int(st_s.iloc[-1]),
                 "prev":  int(st_s.iloc[-2]),
                 "ts":    st_s.index[-1],
                 "pre_move": pre_move,
+                "atr": atr_v if atr_v == atr_v else None,
             }
         except Exception as e:
             logger.warning(f"Supertrend ref update failed: {e}")
@@ -1296,6 +1303,7 @@ class AngelTrader:
                 "initial_qty"  : qty,
                 "entry_price"  : round(entry_ltp, 2),
                 "entry_spot"   : round(spot, 2),
+                "spot_sl_pts"  : self._spot_sl_points(),
                 "entry_time"   : _now().strftime("%H:%M"),
                 "is_reversal"  : is_reversal,
                 "partial_done" : False,
@@ -1767,6 +1775,15 @@ class AngelTrader:
 
         self._manage_position_supertrend(pos)
 
+    def _spot_sl_points(self) -> float:
+        """Spot stop distance for a new entry: 3 x ATR(14) of the 5m candles,
+        clamped to [ST6_ATR_SL_MIN, ST6_ATR_SL_MAX]; the fixed ST6_SPOT_SL when
+        the ATR stop is off or ATR isn't available yet."""
+        atr_v = self._st_ref.get("atr")
+        if not bt.ST6_ATR_SL_ENABLED or not atr_v or atr_v <= 0:
+            return float(bt.ST6_SPOT_SL)
+        return round(min(bt.ST6_ATR_SL_MAX, max(bt.ST6_ATR_SL_MIN, bt.ST6_ATR_SL_MULT * atr_v)), 1)
+
     def _manage_position_supertrend(self, pos):
         """
         Strategy 6 exit logic — matches supertrend_45day_trail_backtest.py:
@@ -1818,12 +1835,12 @@ class AngelTrader:
         if current_spot and entry_spot:
             adverse = (entry_spot - current_spot if pos["side"] == "CE"
                       else current_spot - entry_spot)
-            if adverse >= bt.ST6_SPOT_SL:
+            if adverse >= (pos.get("spot_sl_pts") or bt.ST6_SPOT_SL):
                 self._exit("ST_SPOT_SL", ltp)
                 return
 
         entry = pos["entry_price"]
-        if ltp is not None and entry > 0:
+        if bt.ST6_PROFIT_FLOORS_ENABLED and ltp is not None and entry > 0:
             peak_pct = (pos["trail_high"] - entry) / entry
             floor_pct = None
             if bt.ST6_TRAIL_GIVEBACK_ENABLED and peak_pct >= bt.ST6_TRAIL_LOCK_TRIGGER:
@@ -1890,7 +1907,8 @@ class AngelTrader:
                     # entry gate (MAX_DAILY_LOSS / DAILY_PROFIT_TARGET), which
                     # was never enforced live before this check existed.
                     daily_cap_hit    = self.daily_pnl <= self.max_daily_loss
-                    daily_target_hit = self.daily_pnl >= self.daily_profit_target
+                    daily_target_hit = (bt.ST6_DAILY_PROFIT_LOCK
+                                        and self.daily_pnl >= self.daily_profit_target)
                     if daily_cap_hit or daily_target_hit:
                         reason = (f"Daily loss cap hit (₹{self.daily_pnl:,.2f} ≤ ₹{self.max_daily_loss:,.2f}) "
                                   f"— no new entries today" if daily_cap_hit else
@@ -2087,8 +2105,9 @@ class AngelTrader:
 
         if pos["active"]:
             side, ep, es = pos.get("side"), pos.get("entry_price") or 0, pos.get("entry_spot") or 0
-            spot_stop = (es - bt.ST6_SPOT_SL) if side == "CE" else (es + bt.ST6_SPOT_SL)
-            pos["stop_desc"]   = f"Spot {spot_stop:.0f} ({bt.ST6_SPOT_SL}pt)" if es else "—"
+            slp = pos.get("spot_sl_pts") or bt.ST6_SPOT_SL
+            spot_stop = (es - slp) if side == "CE" else (es + slp)
+            pos["stop_desc"]   = f"Spot {spot_stop:.0f} ({slp:.0f}pt)" if es else "—"
             pos["target_desc"] = "Exit on trend flip"
 
         return {
@@ -2103,9 +2122,13 @@ class AngelTrader:
                              "manual_target_pct": round(self.manual_target_pct * 100, 2) if self.manual_target_pct else None,
                              "carry_overnight": self.carry_overnight,
                              # exit rules, so the dashboard's profit ladder mirrors the live logic
-                             "spot_sl": bt.ST6_SPOT_SL,
-                             "trail_steps": [{"trigger": bt.ST6_STEP1_TRIGGER, "floor": bt.ST6_STEP1_FLOOR},
-                                             {"trigger": bt.ST6_STEP2_TRIGGER, "floor": bt.ST6_STEP2_FLOOR}],
+                             "spot_sl": (pos.get("spot_sl_pts") if pos["active"] and pos.get("spot_sl_pts")
+                                         else self._spot_sl_points()),
+                             "spot_sl_mode": (f"{bt.ST6_ATR_SL_MULT:g}xATR ({bt.ST6_ATR_SL_MIN}-{bt.ST6_ATR_SL_MAX}pt)"
+                                              if bt.ST6_ATR_SL_ENABLED else f"{bt.ST6_SPOT_SL}pt"),
+                             "trail_steps": ([{"trigger": bt.ST6_STEP1_TRIGGER, "floor": bt.ST6_STEP1_FLOOR},
+                                              {"trigger": bt.ST6_STEP2_TRIGGER, "floor": bt.ST6_STEP2_FLOOR}]
+                                             if bt.ST6_PROFIT_FLOORS_ENABLED else []),
                              "trail_giveback": (bt.ST6_TRAIL_GIVEBACK if bt.ST6_TRAIL_GIVEBACK_ENABLED else None),
                              "trail_lock_trigger": bt.ST6_TRAIL_LOCK_TRIGGER,
                              "squareoff_time": SQUAREOFF_TIME},
@@ -2120,7 +2143,7 @@ class AngelTrader:
                              "market_open": _market_open(_now()),
                              "no_new_trade_time": NO_NEW_TRADE_TIME,
                              "max_daily_loss": self.max_daily_loss,
-                             "daily_profit_target": self.daily_profit_target},
+                             "daily_profit_target": (self.daily_profit_target if bt.ST6_DAILY_PROFIT_LOCK else None)},
             "signal"      : self.sig_info,
             "position"    : pos,
             "daily_stats" : {

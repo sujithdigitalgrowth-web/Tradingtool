@@ -44,6 +44,22 @@ V2_EMA_EXIT_CONFIRM_CANDLES = 2   # consecutive closed candles crossed back thro
 ST6_PERIOD   = 10    # Supertrend period
 ST6_MULT     = 3.0   # Supertrend multiplier
 ST6_SPOT_SL  = 50     # points adverse spot move -> immediate stop, no confirmation
+                      # (fallback when the ATR stop below is off or ATR is unavailable)
+# 2026-12-02: volatility-sized stop, set once at entry = ST6_ATR_SL_MULT x ATR(14) of the
+# 5m candles (Wilder smoothing), clamped to [ST6_ATR_SL_MIN, ST6_ATR_SL_MAX] points.
+# 7yr ablation (bot_rules_ablation.py, 5 lots): together with ST6_PROFIT_FLOORS_ENABLED
+# = False and ST6_DAILY_PROFIT_LOCK = False, Rs.12.1L vs Rs.5.6L for the old rules,
+# better in both 2020-23 and 2023-26, smaller max drawdown; worst day larger.
+ST6_ATR_SL_ENABLED = True
+ST6_ATR_SL_MULT    = 3.0
+ST6_ATR_SL_PERIOD  = 14
+ST6_ATR_SL_MIN     = 10
+ST6_ATR_SL_MAX     = 80
+ST6_PROFIT_FLOORS_ENABLED = False  # steps-only profit floors below; off since 2026-12-02
+                                   # (they exited at breakeven right before big moves)
+ST6_DAILY_PROFIT_LOCK     = False  # stop new entries once the day is +daily_profit_target;
+                                   # off since 2026-12-02 (cut the big trend days). The
+                                   # daily LOSS cap stays on.
 ST6_STEP1_TRIGGER      = 0.15  # once peak option gain hits +15%, floor steps to
                                  # ST6_STEP1_FLOOR (breakeven) -- guarantees a
                                  # trade that got this far can't turn into a real
