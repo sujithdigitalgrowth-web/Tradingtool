@@ -2048,7 +2048,9 @@ class AngelTrader:
 
         self._save_state()
         logger.info(f"Trading started: {lots} lot(s), max {max_trades} trades/day, "
-                    f"daily loss cap ₹{self.max_daily_loss:,.0f}, profit target ₹{self.daily_profit_target:,.0f}")
+                    f"daily loss cap ₹{self.max_daily_loss:,.0f}, " +
+                    (f"profit target ₹{self.daily_profit_target:,.0f}" if bt.ST6_DAILY_PROFIT_LOCK else "no profit target") +
+                    f", SL {'3xATR capped %dpt' % bt.ST6_ATR_SL_MAX if bt.ST6_ATR_SL_ENABLED else '%dpt' % bt.ST6_SPOT_SL}")
         tag = "[PAPER] " if paper_mode else ""
         _tg(f"🚀 <b>{tag}Bot Started</b>\n"
             f"Lots   : {lots}\n"
