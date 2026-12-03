@@ -1006,6 +1006,22 @@ TEMPLATE = r"""
         <div id="live-trades-tbl"></div>
       </div>
 
+      <!-- ── Reverse shadow book (paper-only experiment, shadow_reverse.py) ── -->
+      <div id="shadow-card" class="card overflow-hidden hidden">
+        <div class="px-5 py-3 border-b border-gray-100 flex items-center justify-between gap-3">
+          <div>
+            <p class="text-xs text-gray-400 uppercase tracking-widest font-semibold">Reverse Shadow · paper test</p>
+            <p class="text-xs text-gray-500 mt-0.5">Copies each entry; if the option is red after 10 min, exits and buys the opposite side</p>
+          </div>
+          <div class="text-right shrink-0">
+            <p id="shadow-pnl" class="text-base font-extrabold text-gray-300">—</p>
+            <p id="shadow-vs" class="text-xs text-gray-500"></p>
+          </div>
+        </div>
+        <div id="shadow-open" class="px-5 py-2 text-xs text-gray-600 border-b border-gray-100 hidden"></div>
+        <div id="shadow-trades-tbl"></div>
+      </div>
+
     </div>
 
     <!-- ═══ RIGHT column ═══ -->
@@ -1933,6 +1949,30 @@ function refreshLive(){
     document.getElementById('live-trade-badge').textContent =
       trades.length ? trades.length+' trade'+(trades.length>1?'s':'') : '';
 
+    // Reverse shadow book
+    const sh = s.shadow;
+    const shCard = document.getElementById('shadow-card');
+    if(sh && sh.enabled){
+      shCard.classList.remove('hidden');
+      const sp = sh.daily_pnl||0, mp = (s.daily_stats||{}).pnl||0, sp2 = sh.position;
+      const openPnl = sp2 ? (sp2.live_pnl||0) : 0;
+      const el = document.getElementById('shadow-pnl');
+      el.textContent = (sp<0?'-':'+')+inr(sp);
+      el.className = 'text-base font-extrabold '+(sp>0?'text-emerald-600':sp<0?'text-red-500':'text-gray-400');
+      const diff = sp - mp;
+      document.getElementById('shadow-vs').textContent =
+        'main '+(mp<0?'-':'+')+inr(mp)+' · '+(diff>=0?'shadow ahead ':'shadow behind ')+inr(diff);
+      const so = document.getElementById('shadow-open');
+      if(sp2){
+        so.classList.remove('hidden');
+        so.textContent = 'Open: '+sp2.symbol+(sp2.is_rev?' (reversed)':' (copy)')+' @ ₹'+sp2.entry_price+
+          ' · stop '+Math.round(sp2.sl)+'pt · '+(openPnl<0?'-':'+')+inr(openPnl)+
+          (!sp2.checked && !sp2.is_rev ? ' · 10-min check pending' : '');
+      } else so.classList.add('hidden');
+      document.getElementById('shadow-trades-tbl').innerHTML = (sh.trades||[]).length ? tradeTable(sh.trades)
+        : '<p class="px-5 py-3 text-xs text-gray-400">No shadow trades today</p>';
+    } else shCard.classList.add('hidden');
+
     // Filter reason
     const filterBox = document.getElementById('sig-filter');
     const filterReason = sig.filter_reason;
@@ -2031,6 +2071,10 @@ function demoState(s){
     if(phase===1){ d.market.st_prev=-1; d.signal.signal='BUY_CE'; d.signal.filter_reason=null; }
     if(phase>=2) openPos();
   }
+  if(DEMO==='halted' || DEMO==='position') d.shadow = {enabled:true, daily_pnl:-1625+9750, trades:[
+      {date:'', time:'09:20', exit_time:'09:30', side:'CE', strike:22700, symbol:'NIFTY27OCT2622700CE', entry:300, exit:295, qty:325, lots:5, pnl:-1625, reason:'REV_CUT', leg:'copy'},
+      {date:'', time:'09:30', exit_time:'10:40', side:'PE', strike:22650, symbol:'NIFTY27OCT2622650PE', entry:280, exit:310, qty:325, lots:5, pnl:9750, reason:'ST_FLIP', leg:'reverse'}],
+    position: DEMO==='position' ? {symbol:'NIFTY27OCT2622700CE', entry_price:212.5, sl:45, is_rev:false, checked:false, live_pnl:2210} : null};
   if(DEMO==='halted'){ d.daily_stats.trade_count=1; d.daily_stats.pnl=25203.75;
     d.trades=[{date:'', time:'09:20', exit_time:'09:55', side:'CE', strike:22700, symbol:'NIFTY27OCT2622700CE',
                entry:235, exit:312.55, qty:325, pnl:25203.75, reason:'ST_TRAIL_EXIT', paper:true}];

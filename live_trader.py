@@ -3,7 +3,7 @@ live_trader.py — Angel One Smart API live trading engine
 Strategy : Supertrend(10,3) directional flip (Strategy 6 / ST6)
 Lot size  : 65 (NSE, effective Oct 28 2025)
 """
-import os, json, time, threading, requests, struct, ssl, re, uuid
+import os, sys, json, time, threading, requests, struct, ssl, re, uuid
 from collections import deque
 import websocket
 import pandas as pd
@@ -62,6 +62,7 @@ def _tg(msg: str):
         pass
 
 import backtest as bt
+from shadow_reverse import ShadowReverse
 from angel_data import (
     _fetch_intraday, _fetch_daily,
     NIFTYBEES_TOKEN, BANKBEES_TOKEN, NIFTY_MULTIPLIER,
@@ -522,6 +523,10 @@ class AngelTrader:
         # Recent-activity feed for the dashboard — real events only (scans,
         # entries, exits), newest first, bounded so it can't grow unbounded.
         self._activity = deque(maxlen=20)
+
+        # Paper-only "reverse after 10 min" shadow book (shadow_reverse.py) --
+        # never places orders, never changes the main bot's trades.
+        self.shadow = ShadowReverse(self, sys.modules[__name__])
 
     def _log_activity(self, kind: str, text: str):
         self._activity.appendleft({"time": _now().strftime("%H:%M"), "kind": kind, "text": text})
@@ -1941,6 +1946,10 @@ class AngelTrader:
                                         logger.warning("Position already open — skipping duplicate entry")
                                     elif self._enter(signal):
                                         self._last_entry_flip_ts = self._st_ref.get("ts")
+                                        try:
+                                            self.shadow.mirror(self.position)
+                                        except Exception as e:
+                                            logger.warning(f"[SHADOW] mirror failed: {e}")
                             else:
                                 self._log_activity("scan", "Market scan completed — no signal")
                         except Exception as e:
@@ -1978,6 +1987,17 @@ class AngelTrader:
                     except Exception as e:
                         logger.warning(f"Indicator ref refresh (position open) failed: {e}")
 
+                # Shadow book still holding a leg while the main bot is flat and
+                # not scanning (daily cap / max trades hit): keep the Supertrend
+                # reference fresh so the shadow leg's flip exit still works.
+                if (self.shadow.active and not self.position["active"]
+                        and self._st_ref.get("ts") is not None
+                        and (now - pd.Timestamp(self._st_ref["ts"]).to_pydatetime().replace(tzinfo=None)).total_seconds() > 600):
+                    try:
+                        self._update_st_ref(self._fetch_nbees_only())
+                    except Exception as e:
+                        logger.warning(f"[SHADOW] trend refresh failed: {e}")
+
                 self._save_state()
 
                 # Sleep until 35 seconds after next 5-minute candle close
@@ -1995,6 +2015,12 @@ class AngelTrader:
         logger.info(f"Monitor loop started (gen {gen})")
         while self._running and gen == self._loop_gen:
             try:
+                if self.shadow.active and _market_open(_now()):
+                    try:
+                        self._ensure_session()
+                        self.shadow.manage()
+                    except Exception as e:
+                        logger.warning(f"[SHADOW] manage failed: {e}")
                 if self.position["active"]:
                     self._ensure_session()
                     self._manage_position()
@@ -2158,6 +2184,7 @@ class AngelTrader:
             "trades"      : list(self.trades),
             "activity"    : list(self._activity),
             "last_error"  : self.last_error,
+            "shadow"      : self.shadow.state() if hasattr(self, "shadow") else None,
             "timestamp"   : _now().strftime("%H:%M:%S"),
         }
 
@@ -2207,6 +2234,7 @@ class AngelTrader:
             self._daily_cap_logged   = False
             self._cooldown_remaining = {"buy": 0, "sell": 0}
             self._cooldown_last_ts   = None
+        self.shadow.reset_day()
         _setup_logfile()
         logger.info("Daily state reset")
 
