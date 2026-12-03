@@ -1008,12 +1008,12 @@ TEMPLATE = r"""
 
       <!-- ── Reverse shadow book (paper-only experiment, shadow_reverse.py) ── -->
       <div id="shadow-card" class="card overflow-hidden hidden">
-        <div class="px-5 py-3 border-b border-gray-100 flex items-center justify-between gap-3">
-          <div>
+        <div class="px-5 py-3 border-b border-gray-100 flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+          <div class="min-w-0 flex-1" style="flex-basis:14rem">
             <p class="text-xs text-gray-400 uppercase tracking-widest font-semibold">Reverse Shadow · paper test</p>
             <p class="text-xs text-gray-500 mt-0.5">Copies each entry; if the option is red after 10 min, exits and buys the opposite side</p>
           </div>
-          <div class="text-right shrink-0">
+          <div class="text-left sm:text-right">
             <p id="shadow-pnl" class="text-base font-extrabold text-gray-300">—</p>
             <p id="shadow-vs" class="text-xs text-gray-500"></p>
           </div>
